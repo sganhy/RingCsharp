@@ -22,6 +22,14 @@ namespace Ring.PostgreSQL;
 /// <summary>
 /// A single PostgreSQL connection. Not thread-safe: one operation at a time (the pool guarantees exclusive access).
 /// </summary>
+// Design note - synchronous Execute overloads (sql / AlterQuery / SaveQuery):
+// - No per-command token or timeout. Acquiring a token on every query is a cost paid by every call to guard against a server that
+//   stops answering. A healthy server bounds its own work (statement_timeout, lock_timeout), and a dead network is left to the TCP
+//   keep-alive set in AttachSocket. Only Open() has a deadline: the server is not authenticated yet, so nothing on its side limits it.
+//   CommandTimeout therefore only applies to the Retrieve overload and ExecuteAsync.
+// - No try/catch that flags the connection as Broken. When one of these calls throws, the caller discards the connection and
+//   creates a new one, so _state is never read again. It is only maintained on the normal path (Open / Executing / Broken from the
+//   returned error); after an exception it is meaningless (still Open | Executing).
 public sealed class Connection : IConnection, IAsyncDisposable
 {
 	private const int MinTimeOut = 5000;
@@ -169,11 +177,6 @@ public sealed class Connection : IConnection, IAsyncDisposable
 		catch (PgOperationalError)
 		{
 			_state = ConnectionState.Open; // the stream was drained up to ReadyForQuery
-			throw;
-		}
-		catch
-		{
-			_state = ConnectionState.Broken;
 			throw;
 		}
 		finally
